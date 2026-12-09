@@ -1,12 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {normalizeEvent,normalizeEventLegacy,filterMatches} from '../src/filterMatches.js';
 import {fetchScoreboard} from '../src/espn.js';
 import {fetchMatches,dateQueries} from '../src/fetchMatches.js';
 import {update,saveChanged} from '../src/update.js';
+import {matchDetails} from '../src/extra.js';
 import {createHandler} from '../src/handler.js';
 import {LEAGUE_IDS} from '../src/leagues.js';
 const league={slug:'eng.1',name:'English Premier League'};
@@ -149,4 +150,63 @@ test('league file keeps the ESPN league payload, season metadata, coverage and e
  assert.equal(leagueFile.season.year,2026);assert.equal(leagueFile.provider.name,'ESPN');
  assert.equal(leagueFile.coverage.upcoming_shortfall,5);
  assert.equal(leagueFile.extras.standings,'standings/eng.1.json');assert.equal(leagueFile.extras.news,'news/eng.1.json');
+});
+
+test('a live event without a summary link still gets its gamecast URL',()=>{
+ const e=suspended();
+ e.competitions[0].status={...e.competitions[0].status,displayClock:"22'",type:{id:'2',name:'STATUS_IN_PROGRESS',state:'in',completed:false,description:'In Progress',detail:"22'",shortDetail:"22'"}};
+ e.links=[{rel:['live','desktop','event'],href:'https://www.espn.com/soccer/match/_/gameId/401882849'},{rel:['team-stats','desktop','event'],href:'https://www.espn.com/soccer/boxscore/_/gameId/401882849'}];
+ const m=normalizeEvent(e,league);
+ assert.equal(m.state,'in');assert.equal(m.link,'https://www.espn.com/soccer/match/_/gameId/401882849');
+ const pre=normalizeEvent(richEvent(),league);
+ assert.equal(pre.link,'https://www.espn.com/soccer/match/_/gameId/900');
+});
+test('postponed, abandoned, canceled and delayed are distinguishable; stopped clocks survive',()=>{
+ const mk=(name,clock)=>{const e=suspended();e.competitions[0].status={...e.competitions[0].status,displayClock:clock,type:{...e.competitions[0].status.type,name}};return normalizeEvent(e,league);};
+ const pp=mk('STATUS_POSTPONED',"0'"),ab=mk('STATUS_ABANDONED',"33'"),cn=mk('STATUS_CANCELED',"0'"),dl=mk('STATUS_DELAYED',"67'");
+ assert.equal(pp.postponed,true);assert.equal(pp.abandoned,false);assert.equal(pp.canceled,false);assert.equal(pp.minute,null,'a postponed fixture has no minute played');
+ assert.equal(ab.abandoned,true);assert.equal(ab.postponed,false);assert.equal(ab.minute,"33'",'the abandoned match stopped at 33 minutes');
+ assert.equal(cn.canceled,true);assert.equal(cn.minute,null);
+ assert.equal(dl.delayed,true);assert.equal(dl.minute,"67'");
+ for(const m of [pp,ab,cn,dl]){assert.equal(m.suspended,true);assert.equal(m.finished,false);assert.equal(m.live,false);}
+});
+test('null odds entries are dropped instead of shipped as [null]',()=>{
+ const e=suspended();e.competitions[0].odds=[null];
+ const m=normalizeEvent(e,league);
+ assert.deepEqual(m.odds_all,[]);assert.equal(m.odds,null);
+});
+test('season metadata falls back to the league payload when the scoreboard omits it',async()=>{
+ const l={...league,season:{year:2026,slug:'2026-27-english-premier-league'}};
+ const r=await fetchMatches('eng.1',null,{now:new Date('2026-12-09T17:00:00Z'),fetcher:async()=>({leagues:[l],events:[suspended()]})});
+ assert.equal(r.meta.season.year,2026);
+ const plain=await fetchMatches('eng.1',null,{now:new Date('2026-12-09T17:00:00Z'),fetcher:async()=>({leagues:[league],events:[]})});
+ assert.equal(plain.meta.season,null);
+});
+test('aggregate last_update is the newest league change, not the oldest',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-lastupdate-'));
+ const empty=async id=>({league:{slug:id,name:id},matches:[]});
+ await update({root,now:new Date('2026-12-09T10:00:00Z'),fetcher:empty});
+ assert.equal(JSON.parse(await readFile(join(root,'api/all.json'),'utf8')).last_update,'2026-12-09T10:00:00.000Z');
+ await update({root,now:new Date('2026-12-09T12:00:00Z'),fetcher:async id=>id==='eng.1'?{league:{slug:id,name:id},matches:[normalizeEvent(fixture('101'),league)]}:empty(id)});
+ const all=JSON.parse(await readFile(join(root,'api/all.json'),'utf8'));
+ assert.equal(all.last_update,'2026-12-09T12:00:00.000Z','the aggregate changed at the newest league change');
+ assert.equal(JSON.parse(await readFile(join(root,'api/leagues/esp.1.json'),'utf8')).last_update,'2026-12-09T10:00:00.000Z','an unchanged league keeps its own timestamp');
+});
+test('a detail file is refetched when its stored match copy changed, skipped when unchanged',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-detail-'));
+ await mkdir(join(root,'api','matches'),{recursive:true});
+ const m=normalizeEvent(fixture('101'),league);
+ const old={source:'ESPN',fetched_at:'2026-12-09T10:00:00.000Z',id:'101',league_id:'eng.1',state:'pre',match:{...m,status_detail:'OLD'},scoreboard_event:null,summary:{}};
+ await writeFile(join(root,'api/matches/101.json'),JSON.stringify(old));
+ const far=normalizeEvent({...fixture('102'),date:'2026-12-20T20:00:00Z'},league);
+ await writeFile(join(root,'api/matches/102.json'),JSON.stringify({source:'ESPN',fetched_at:'2026-12-09T11:00:00.000Z',id:'102',league_id:'eng.1',state:'pre',match:far,scoreboard_event:null,summary:{kept:true}}));
+ const realFetch=globalThis.fetch;let urls=[];
+ globalThis.fetch=async url=>{urls.push(String(url));return {ok:true,json:async()=>({header:{}})}};
+ try{
+  const r=await matchDetails([m,far],new Map(),root,new Date('2026-12-09T12:00:00Z'));
+  assert.equal(r.ok,1);assert.equal(r.skipped,1);
+  assert.equal(urls.length,1);assert.ok(urls[0].includes('event=101'));
+  assert.equal(JSON.parse(await readFile(join(root,'api/matches/101.json'),'utf8')).match.status_detail,m.status_detail);
+  assert.equal(JSON.parse(await readFile(join(root,'api/matches/102.json'),'utf8')).summary.kept,true);
+ } finally {globalThis.fetch=realFetch;}
 });
