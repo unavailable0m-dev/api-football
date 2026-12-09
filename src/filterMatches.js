@@ -8,6 +8,14 @@ export function filterMatches(matches){
  return [...unique.values()].sort((a,b)=>Date.parse(a.date)-Date.parse(b.date)||a.id.localeCompare(b.id));
 }
 const text=v=>typeof v==='string'&&v.trim()?v:null;
+const relOf=l=>Array.isArray(l?.rel)?l.rel:[];
+// A live ESPN event carries only live/team-stats/player-stats links, never a summary
+// link, so fall back to the event's own gamecast URL instead of shipping null.
+function eventLink(event){
+ const links=event?.links??[];
+ const pick=rel=>links.find(l=>relOf(l).includes(rel))?.href??null;
+ return pick('summary')??pick('event')??links[0]?.href??null;
+}
 function score(v){if(v===null||v===undefined||v==='')return null;const n=Number(typeof v==='object'?(v.value??v.displayValue):v);return Number.isFinite(n)?n:null;}
 function team(c){
  const t=c?.team; if(!t?.displayName&&!t?.name)throw new Error('Missing ESPN team name');
@@ -24,18 +32,23 @@ function extras(event,c,home,away,s){
   statistics:x.statistics??[],leaders:x.leaders??[],probables:x.probables??[],roster:x.roster??[],
   curated_rank:x.curatedRank??null,advancement:x.advancement??null,records_full:x.records??[],
   home_away:text(x.homeAway)});
- const o=c.odds?.[0];
+ const o=(c.odds??[]).filter(Boolean)[0];
  const statusName=text(c.status?.type?.name),completed=c.status?.type?.completed===true,finished=s==='post'&&completed;
  return {status_detail:text(c.status?.type?.detail),status_description:text(c.status?.type?.description),period:c.status?.period??null,attendance:c.attendance??null,
   home:side(home),away:side(away),events:det,
   odds:o?{provider:o.provider?.name??null,details:o.details??null,over_under:o.overUnder??null,home_moneyline:o.moneyline?.home?.close?.odds??null,away_moneyline:o.moneyline?.away?.close?.odds??null,draw_moneyline:o.drawOdds?.moneyLine??o.moneyline?.draw?.close?.odds??null}:null,
-  odds_all:c.odds??[],
+  odds_all:(c.odds??[]).filter(Boolean),
   headline:text(c.headlines?.[0]?.description),headlines:c.headlines??[],notes:(c.notes??[]).map(n=>n.headline).filter(Boolean),notes_full:c.notes??[],
-  link:event.links?.find(l=>l.rel?.includes('summary'))?.href??null,links:event.links??[],season:event.season?.slug??null,season_full:event.season??null,
+  link:eventLink(event),links:event.links??[],season:event.season?.slug??null,season_full:event.season??null,
   status_clock:c.status?.clock??null,status_type_id:c.status?.type?.id??null,status_type_name:statusName,status_completed:c.status?.type?.completed??null,
   status_short_detail:text(c.status?.type?.shortDetail),status_display_clock:text(c.status?.displayClock),
   // Derived status flags for the widget: a suspended/postponed match is neither live nor finished.
   live:s==='in',finished,suspended:s==='post'&&!completed,
+  // Why a stopped match stopped, so a widget does not label a postponed fixture "suspended".
+  postponed:s==='post'&&!completed&&String(statusName??'').includes('POSTPONED'),
+  abandoned:s==='post'&&!completed&&String(statusName??'').includes('ABANDONED'),
+  canceled:s==='post'&&!completed&&/CANCEL/.test(String(statusName??'')),
+  delayed:s==='post'&&!completed&&String(statusName??'').includes('DELAYED'),
   venue_details:c.venue??null,tickets:c.tickets??[],format:c.format??null,alt_game_note:text(c.altGameNote),
   broadcasts_full:c.broadcasts??[],geo_broadcasts:c.geoBroadcasts??[],broadcast_raw:text(c.broadcast),
   details_full:c.details??[],situation:c.situation??null,
@@ -50,8 +63,9 @@ export function normalizeAny(event,league){
  const home=c.competitors?.find(x=>x.homeAway==='home'),away=c.competitors?.find(x=>x.homeAway==='away');
  if(!event.id||!home||!away||!Number.isFinite(Date.parse(event.date)))throw new Error('Incomplete ESPN event');
  const broadcasts=(c.broadcasts??[]).flatMap(b=>b.names??[]).filter(v=>typeof v==='string');
+ const stoppedClock=s==='post'&&c.status?.type?.completed!==true&&/SUSPENDED|ABANDONED|DELAYED/.test(String(c.status?.type?.name??''));
  return {id:String(event.id),uid:text(event.uid),short_name:text(event.shortName),league_id:league.slug,league_name:league.name,date:event.date,name:text(event.name),status:s,state:s,
- minute:s==='in'?text(c.status.displayClock):null,home_team:team(home),away_team:team(away),
+ minute:s==='in'||stoppedClock?text(c.status.displayClock):null,home_team:team(home),away_team:team(away),
  home_score:s==='pre'?null:score(home.score),away_score:s==='pre'?null:score(away.score),venue:text(c.venue?.fullName),broadcast:broadcasts.length?[...new Set(broadcasts)].join(', '):null,...extras(event,c,home,away,s)};
 }
 // Only a completed match is omitted; every other state is returned as-is.
