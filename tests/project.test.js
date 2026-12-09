@@ -170,6 +170,15 @@ test('postponed, abandoned, canceled and delayed are distinguishable; stopped cl
  assert.equal(dl.delayed,true);assert.equal(dl.minute,"67'");
  for(const m of [pp,ab,cn,dl]){assert.equal(m.suspended,true);assert.equal(m.finished,false);assert.equal(m.live,false);}
 });
+test('a match that never kicked off ships null scores; a stopped match keeps its real score',()=>{
+ const mk=(name,clock)=>{const e=suspended();e.competitions[0].status={...e.competitions[0].status,displayClock:clock,type:{...e.competitions[0].status.type,name}};return normalizeEvent(e,league);};
+ const pp=mk('STATUS_POSTPONED',"0'"),cn=mk('STATUS_CANCELED',"0'"),ab=mk('STATUS_ABANDONED',"33'"),su=mk('STATUS_SUSPENDED',"33'"),dl=mk('STATUS_DELAYED',"67'");
+ for(const [m,label] of [[pp,'postponed'],[cn,'canceled']]){assert.equal(m.home_score,null,`${label} never kicked off`);assert.equal(m.away_score,null,`${label} never kicked off`);}
+ for(const [m,label] of [[ab,'abandoned'],[su,'suspended'],[dl,'delayed in play']]){assert.equal(m.home_score,0,`${label} keeps the score at the point it stopped`);assert.equal(m.away_score,0);}
+ assert.equal(mk('STATUS_POSTPONED',"45'").home_score,null,'a postponed match has no score even when ESPN leaves a stray clock');
+ const raw=suspended();raw.competitions[0].status={...raw.competitions[0].status,displayClock:"0'",type:{...raw.competitions[0].status.type,name:'STATUS_POSTPONED'}};
+ assert.equal(normalizeEventLegacy(raw,league).home_score,null,'the legacy shape follows the same rule');
+});
 test('null odds entries are dropped instead of shipped as [null]',()=>{
  const e=suspended();e.competitions[0].odds=[null];
  const m=normalizeEvent(e,league);
