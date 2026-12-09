@@ -17,6 +17,23 @@ function eventLink(event){
  return pick('summary')??pick('event')??links[0]?.href??null;
 }
 function score(v){if(v===null||v===undefined||v==='')return null;const n=Number(typeof v==='object'?(v.value??v.displayValue):v);return Number.isFinite(n)?n:null;}
+// Minutes played according to ESPN's clock. "0'" is ESPN's placeholder for a match that
+// never kicked off, so it is not time played and must not count as a start.
+function clockStarted(c){
+ const d=c?.status?.displayClock;
+ if(typeof d==='string'){const n=parseFloat(d);if(Number.isFinite(n)&&n>0)return true;}
+ const n=Number(c?.status?.clock);return Number.isFinite(n)&&n>0;
+}
+// A match that never kicked off has no score: ESPN still sends a placeholder 0-0 on
+// postponed, canceled and other never-started events. A match that stopped after kickoff
+// (suspended, abandoned, delayed in play) keeps the score it had when it stopped, and its
+// clock is what proves it started.
+function neverStarted(c,s){
+ const name=String(c?.status?.type?.name??'');
+ if(s==='pre')return true;
+ if(/POSTPONED|CANCEL/.test(name))return true;
+ return s==='post'&&!clockStarted(c);
+}
 function team(c){
  const t=c?.team; if(!t?.displayName&&!t?.name)throw new Error('Missing ESPN team name');
  return {name:t.displayName??t.name,abbreviation:text(t.abbreviation),logo:text(t.logo)??text(t.logos?.[0]?.href),
@@ -64,9 +81,10 @@ export function normalizeAny(event,league){
  if(!event.id||!home||!away||!Number.isFinite(Date.parse(event.date)))throw new Error('Incomplete ESPN event');
  const broadcasts=(c.broadcasts??[]).flatMap(b=>b.names??[]).filter(v=>typeof v==='string');
  const stoppedClock=s==='post'&&c.status?.type?.completed!==true&&/SUSPENDED|ABANDONED|DELAYED/.test(String(c.status?.type?.name??''));
+ const noScore=neverStarted(c,s);
  return {id:String(event.id),uid:text(event.uid),short_name:text(event.shortName),league_id:league.slug,league_name:league.name,date:event.date,name:text(event.name),status:s,state:s,
  minute:s==='in'||stoppedClock?text(c.status.displayClock):null,home_team:team(home),away_team:team(away),
- home_score:s==='pre'?null:score(home.score),away_score:s==='pre'?null:score(away.score),venue:text(c.venue?.fullName),broadcast:broadcasts.length?[...new Set(broadcasts)].join(', '):null,...extras(event,c,home,away,s)};
+ home_score:noScore?null:score(home.score),away_score:noScore?null:score(away.score),venue:text(c.venue?.fullName),broadcast:broadcasts.length?[...new Set(broadcasts)].join(', '):null,...extras(event,c,home,away,s)};
 }
 // Only a completed match is omitted; every other state is returned as-is.
 export function normalizeEvent(event,league){
@@ -77,8 +95,8 @@ export function normalizeEventLegacy(event,league){
  const c=event.competitions?.[0],s=c?.status?.type?.state;
  const home=c.competitors?.find(x=>x.homeAway==='home'),away=c.competitors?.find(x=>x.homeAway==='away');
  if(!event.id||!home||!away||!Number.isFinite(Date.parse(event.date)))throw new Error('Incomplete ESPN event');
- const broadcasts=(c.broadcasts??[]).flatMap(b=>b.names??[]).filter(v=>typeof v==='string');
+ const broadcasts=(c.broadcasts??[]).flatMap(b=>b.names??[]).filter(v=>typeof v==='string'),noScore=neverStarted(c,s);
  return {id:String(event.id),league_id:league.slug,league_name:league.name,date:event.date,name:text(event.name),status:s,state:s,
  minute:s==='in'?text(c.status.displayClock):null,home_team:team(home),away_team:team(away),
- home_score:s==='pre'?null:score(home.score),away_score:s==='pre'?null:score(away.score),venue:text(c.venue?.fullName),broadcast:broadcasts.length?[...new Set(broadcasts)].join(', '):null};
+ home_score:noScore?null:score(home.score),away_score:noScore?null:score(away.score),venue:text(c.venue?.fullName),broadcast:broadcasts.length?[...new Set(broadcasts)].join(', '):null};
 }
