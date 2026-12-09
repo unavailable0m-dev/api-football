@@ -22,7 +22,6 @@ export async function fetchMatches(id,previous,{now=new Date(),fetcher=fetchScor
  };
  const upcoming=()=>filterMatches(found).filter(m=>m.state==='pre').length;
  for(const date of dateQueries(previous,now))await query(date);
- for(const back of [2,3]){const d=new Date(now);d.setUTCDate(d.getUTCDate()-back);const k=day(d);if(!queried.has(k))await query(k);}
  // ESPN itself publishes the season's scheduled match dates. Search those dates,
  // in order, only when the normal window has fewer than five upcoming matches.
  const limit=new Date(now);limit.setUTCFullYear(limit.getUTCFullYear()+1);
