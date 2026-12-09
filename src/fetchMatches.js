@@ -17,7 +17,8 @@ export async function fetchMatches(id,previous,{now=new Date(),fetcher=fetchScor
  const query=async date=>{
    const body=await fetcher(id,date);queried.add(date);
    league??=body.leagues.find(l=>l.slug===id);
-   meta??={season:body.season??null,day:body.day??null,provider:body.provider??null};
+   // A scoreboard fetched by date returns no season object, but the league payload always carries it.
+   meta??={season:body.season??league?.season??null,day:body.day??null,provider:body.provider??null};
    for(const event of body.events){observed.add(String(event.id));const match=normalizeAny(event,league);found.push(match);raw.set(match.id,event);}
  };
  const upcoming=()=>filterMatches(found).filter(m=>m.state==='pre').length;
