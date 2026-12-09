@@ -1,8 +1,11 @@
 import {fetchScoreboard} from './espn.js';
 import {normalizeAny,filterMatches} from './filterMatches.js';
 const day=d=>d.toISOString().slice(0,10).replaceAll('-','');
+// Look three days back, not one: a match suspended, postponed or delayed around
+// kickoff keeps the same date, so a later run still has to see it and carry it.
+const LOOKBACK_DAYS=3;
 export function dateQueries(previous,now=new Date(),horizon=7){
- const start=new Date(now);start.setUTCDate(start.getUTCDate()-1);
+ const start=new Date(now);start.setUTCDate(start.getUTCDate()-LOOKBACK_DAYS);
  const end=new Date(now);end.setUTCDate(end.getUTCDate()+horizon);
  const from=day(start),to=day(end),extra=new Set();
  const dates=[];for(const d=new Date(start);d<=end;d.setUTCDate(d.getUTCDate()+1))dates.push(day(d));
@@ -27,7 +30,12 @@ export async function fetchMatches(id,previous,{now=new Date(),fetcher=fetchScor
  const calendar=validCalendar?league.calendar.filter(x=>typeof x==='string'&&Number.isFinite(Date.parse(x))).map(x=>day(new Date(x))):[];
  const candidates=validCalendar?[...new Set(calendar)].filter(x=>x>=day(now)&&x<=day(limit)).sort():dateQueries(null,now,90);
  for(const date of candidates){if(upcoming()>=5)break;if(!queried.has(date))await query(date);}
- for(const old of previous?.matches??[])if(!observed.has(old.id))throw new Error(`Previously tracked event ${old.id} absent from ESPN; status unverified`);
+ // An upcoming or live match we already track must never vanish silently: that is
+ // uncertain, so the league is kept and marked stale. A non-completed match ESPN
+ // stops returning at all (e.g. a postponed fixture it has not rescheduled) is
+ // reported instead, so one abandoned fixture cannot freeze a whole league.
+ const absent=(previous?.matches??[]).filter(m=>!observed.has(m.id));
+ for(const old of absent)if(['pre','in'].includes(old.state))throw new Error(`Previously tracked event ${old.id} absent from ESPN; status unverified`);
  const matches=filterMatches(found),count=matches.filter(m=>m.state==='pre').length;
- return {league,matches,raw,meta:meta??{season:null,day:null,provider:null},coverage:{minimum_upcoming:5,upcoming_count:count,upcoming_shortfall:Math.max(0,5-count),discovery:validCalendar?'ESPN season calendar':'90-day daily fallback',queried_dates:queried.size,searched_until:[...queried].sort().at(-1),calendar_end:league.calendarEndDate??null}};
+ return {league,matches,raw,meta:meta??{season:null,day:null,provider:null},coverage:{minimum_upcoming:5,upcoming_count:count,upcoming_shortfall:Math.max(0,5-count),discovery:validCalendar?'ESPN season calendar':'90-day daily fallback',lookback_days:LOOKBACK_DAYS,queried_dates:queried.size,searched_until:[...queried].sort().at(-1),calendar_end:league.calendarEndDate??null,previously_tracked_absent:absent.filter(m=>!['pre','in'].includes(m.state)).map(m=>m.id)}};
 }

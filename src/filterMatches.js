@@ -1,6 +1,10 @@
+// A match leaves the feed only when ESPN marks it completed. Suspended, postponed,
+// delayed, abandoned and every other non-completed state is a fixture that has not
+// been played out, so dropping it would hide a real match the widget must show.
+export const isFinished=m=>!!m&&m.state==='post'&&m.status_completed===true;
 export function filterMatches(matches){
  const unique=new Map();
- for(const m of matches) if(m && ['pre','in'].includes(m.state)) unique.set(m.id,m);
+ for(const m of matches) if(m&&!isFinished(m)) unique.set(m.id,m);
  return [...unique.values()].sort((a,b)=>Date.parse(a.date)-Date.parse(b.date)||a.id.localeCompare(b.id));
 }
 const text=v=>typeof v==='string'&&v.trim()?v:null;
@@ -21,19 +25,22 @@ function extras(event,c,home,away,s){
   curated_rank:x.curatedRank??null,advancement:x.advancement??null,records_full:x.records??[],
   home_away:text(x.homeAway)});
  const o=c.odds?.[0];
+ const statusName=text(c.status?.type?.name),completed=c.status?.type?.completed===true,finished=s==='post'&&completed;
  return {status_detail:text(c.status?.type?.detail),status_description:text(c.status?.type?.description),period:c.status?.period??null,attendance:c.attendance??null,
   home:side(home),away:side(away),events:det,
   odds:o?{provider:o.provider?.name??null,details:o.details??null,over_under:o.overUnder??null,home_moneyline:o.moneyline?.home?.close?.odds??null,away_moneyline:o.moneyline?.away?.close?.odds??null,draw_moneyline:o.drawOdds?.moneyLine??o.moneyline?.draw?.close?.odds??null}:null,
   odds_all:c.odds??[],
   headline:text(c.headlines?.[0]?.description),headlines:c.headlines??[],notes:(c.notes??[]).map(n=>n.headline).filter(Boolean),notes_full:c.notes??[],
   link:event.links?.find(l=>l.rel?.includes('summary'))?.href??null,links:event.links??[],season:event.season?.slug??null,season_full:event.season??null,
-  status_clock:c.status?.clock??null,status_type_id:c.status?.type?.id??null,status_type_name:text(c.status?.type?.name),status_completed:c.status?.type?.completed??null,
+  status_clock:c.status?.clock??null,status_type_id:c.status?.type?.id??null,status_type_name:statusName,status_completed:c.status?.type?.completed??null,
   status_short_detail:text(c.status?.type?.shortDetail),status_display_clock:text(c.status?.displayClock),
+  // Derived status flags for the widget: a suspended/postponed match is neither live nor finished.
+  live:s==='in',finished,suspended:s==='post'&&!completed,
   venue_details:c.venue??null,tickets:c.tickets??[],format:c.format??null,alt_game_note:text(c.altGameNote),
   broadcasts_full:c.broadcasts??[],geo_broadcasts:c.geoBroadcasts??[],broadcast_raw:text(c.broadcast),
   details_full:c.details??[],situation:c.situation??null,
   competition_meta:{id:c.id??null,uid:text(c.uid),date:c.date??null,start_date:c.startDate??null,time_valid:c.timeValid??null,recent:c.recent??null},
-  winner:s==='post'?(home.winner?'home':away.winner?'away':'draw'):null,detail_file:`matches/${event.id}.json`,
+  winner:finished?(home.winner?'home':away.winner?'away':'draw'):null,detail_file:`matches/${event.id}.json`,
   // Verbatim ESPN event, so nothing ESPN sends can be dropped. Every field above is also readable here.
   espn:event};
 }
@@ -47,11 +54,10 @@ export function normalizeAny(event,league){
  minute:s==='in'?text(c.status.displayClock):null,home_team:team(home),away_team:team(away),
  home_score:s==='pre'?null:score(home.score),away_score:s==='pre'?null:score(away.score),venue:text(c.venue?.fullName),broadcast:broadcasts.length?[...new Set(broadcasts)].join(', '):null,...extras(event,c,home,away,s)};
 }
+// Only a completed match is omitted; every other state is returned as-is.
 export function normalizeEvent(event,league){
- const c=event.competitions?.[0],s=c?.status?.type?.state;
- if(!['pre','in','post'].includes(s))throw new Error(`Unknown ESPN state for ${event.id}`);
- if(s==='post') return null;
- return normalizeAny(event,league);
+ const match=normalizeAny(event,league);
+ return isFinished(match)?null:match;
 }
 export function normalizeEventLegacy(event,league){
  const c=event.competitions?.[0],s=c?.status?.type?.state;

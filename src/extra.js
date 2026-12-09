@@ -27,7 +27,8 @@ export async function matchDetails(matches,raws,root,now){
  await pool(matches,4,async m=>{
   const file=join(dir,`${m.id}.json`),old=await readJ(file);
   const hours=(Date.parse(m.date)-now)/36e5;
-  const hot=m.state==='in'||hours<72;
+  // Live and near matches refresh every run; a suspended/postponed match older than two days stops being hot.
+  const hot=m.state==='in'||(hours<72&&hours>-48);
   const fresh=old&&now-Date.parse(old.fetched_at)<(hot?0:6*36e5);
   if(fresh){res.skipped++;return;}
   try{
@@ -37,7 +38,7 @@ export async function matchDetails(matches,raws,root,now){
  });
  return res;
 }
-// Only tracked upcoming/live matches keep a detail file; anything else (finished, dropped) is purged.
+// Only tracked matches (upcoming, live, suspended, postponed) keep a detail file; anything else (finished, dropped) is purged.
 export async function pruneMatchFiles(root,keep){
  const dir=join(root,'api','matches');let files,removed=0;
  try{files=await readdir(dir);}catch{return {removed};}
