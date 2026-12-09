@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {normalizeEvent,filterMatches} from '../src/filterMatches.js';
+import {normalizeEvent,normalizeEventLegacy,filterMatches} from '../src/filterMatches.js';
 import {fetchScoreboard} from '../src/espn.js';
 import {fetchMatches,dateQueries} from '../src/fetchMatches.js';
 import {update,saveChanged} from '../src/update.js';
@@ -59,4 +59,60 @@ test('exhausted ESPN calendar reports real shortfall, never fake matches',async(
 test('Netlify adapter uses same real stored-data handler and honors HEAD/OPTIONS/404',async()=>{
  const {default:api,config}=await import('../netlify/functions/api.js');assert.equal(config.path,'/api/*');
  for(const [path,method,status] of [['/api/not-real','GET',404],['/api/all','OPTIONS',204],['/api/all','POST',405]]){const r=await api(new Request('https://example.test'+path,{method}));assert.equal(r.status,status);assert.equal(r.headers.get('access-control-allow-origin'),'*');}
+});
+
+const richEvent=()=>({
+ id:'900',uid:'s:600~l:700~e:900',date:'2026-12-12T15:00:00Z',name:'Away at Home',shortName:'Away @ Home',
+ season:{year:2026,type:14308,slug:'2026-27-english-premier-league'},
+ status:{type:{id:'1',name:'STATUS_SCHEDULED',state:'pre',completed:false,description:'Scheduled',detail:'Sat, December 12th at 10:00 AM EST',shortDetail:'Scheduled'}},
+ venue:{id:'279',fullName:'Craven Cottage',address:{city:'London',country:'England'}},
+ links:[{rel:['summary','desktop'],href:'https://www.espn.com/soccer/match/_/gameId/900'},{rel:['tickets'],href:'https://tickets.example/900'}],
+ competitions:[{id:'900',uid:'s:600~l:700~e:900~c:900',date:'2026-12-12T15:00:00Z',startDate:'2026-12-12T15:00:00Z',attendance:0,timeValid:true,recent:false,
+  status:{clock:0,displayClock:"0'",type:{id:'1',name:'STATUS_SCHEDULED',state:'pre',completed:false,description:'Scheduled',detail:'Sat, December 12th at 10:00 AM EST',shortDetail:'Scheduled'}},
+  venue:{id:'279',fullName:'Craven Cottage',address:{city:'London',country:'England'}},
+  tickets:[{summary:'Tickets as low as $133',numberAvailable:755,links:[{href:'https://tickets.example/900'}]}],
+  format:{regulation:{periods:2}},altGameNote:'English Premier League',
+  notes:[{type:'event',headline:'Match moved for TV'}],geoBroadcasts:[{type:{id:'1'},market:{id:'1'},media:{shortName:'Sky'}}],
+  broadcasts:[{market:'national',names:['Sky Sports']}],broadcast:'Sky Sports',
+  odds:[{provider:{name:'DraftKings'},details:'FUL -155',overUnder:2.5,homeTeamOdds:{},moneyline:{home:{close:{odds:'+425'}},away:{close:{odds:'-155'}}}},{provider:{name:'ESPN BET'},details:'FUL -150',overUnder:2.5}],
+  headlines:[{description:'Fulham host Brentford',type:'HeadlineNews'}],
+  details:[{clock:{displayValue:"12'"},type:{text:'Goal'},team:{id:'370'},scoringPlay:true,athletesInvolved:[{displayName:'R. Muniz'}]}],
+  competitors:[
+   {id:'370',uid:'s:600~t:370',type:'team',order:0,homeAway:'home',winner:false,form:'DDLDD',score:'0',
+    records:[{name:'All Splits',type:'total',summary:'2-7-5',abbreviation:'Total'}],
+    team:{id:'370',uid:'s:600~t:370',abbreviation:'FUL',displayName:'Fulham',shortDisplayName:'Fulham',name:'Fulham',location:'Fulham',color:'ffffff',alternateColor:'CC0000',isActive:true,logo:'https://a.espncdn.com/i/teamlogos/soccer/500/370.png',links:[{rel:['clubhouse'],href:'https://www.espn.com/soccer/club/_/id/370/fulham'}],venue:{id:'279'}},
+    statistics:[{name:'possession',displayValue:'55',value:55}],leaders:[{name:'goals',displayName:'Goals',leaders:[{displayValue:'4',value:4,athlete:{displayName:'R. Muniz'}}]}],
+    linescores:[{value:0},{value:0}]},
+   {id:'337',uid:'s:600~t:337',type:'team',order:1,homeAway:'away',winner:false,form:'WDLWW',score:'0',
+    records:[{name:'All Splits',type:'total',summary:'5-3-6',abbreviation:'Total'}],
+    team:{id:'337',uid:'s:600~t:337',abbreviation:'BRE',displayName:'Brentford',shortDisplayName:'Brentford',name:'Brentford',location:'Brentford',color:'e30613',alternateColor:'ffffff',isActive:true,logo:'https://a.espncdn.com/i/teamlogos/soccer/500/337.png'},
+    statistics:[],leaders:[],linescores:[{value:0},{value:0}]}
+  ]}]
+});
+test('every ESPN field survives: nothing ESPN sends is dropped from the match entry',()=>{
+ const event=richEvent(),m=normalizeEvent(event,league),legacy=normalizeEventLegacy(event,league);
+ for(const k of Object.keys(legacy)) assert.ok(k in m,`lost legacy key ${k}`);
+ assert.deepEqual(m.espn,event);
+ for(const k of ['uid','shortName','season','links','status','venue','competitions']) assert.ok(k in m.espn);
+ const c=event.competitions[0];
+ assert.equal(m.uid,'s:600~l:700~e:900');assert.equal(m.short_name,'Away @ Home');assert.equal(m.season_full.year,2026);
+ assert.equal(m.links.length,2);assert.equal(m.odds_all.length,2);assert.equal(m.tickets[0].numberAvailable,755);
+ assert.equal(m.venue_details.address.city,'London');assert.equal(m.alt_game_note,'English Premier League');
+ assert.equal(m.status_short_detail,'Scheduled');assert.equal(m.status_type_name,'STATUS_SCHEDULED');assert.equal(m.status_completed,false);
+ assert.equal(m.headlines[0].description,'Fulham host Brentford');assert.equal(m.notes_full[0].headline,'Match moved for TV');
+ assert.equal(m.geo_broadcasts[0].media.shortName,'Sky');assert.equal(m.details_full.length,1);assert.equal(m.competition_meta.time_valid,true);
+ assert.equal(m.home.leaders[0].name,'goals');assert.equal(m.home.linescores.length,2);assert.equal(m.home.records_full[0].abbreviation,'Total');
+ assert.equal(m.home.raw_score,'0');assert.equal(m.home.order,0);
+ assert.equal(m.home_team.color,'ffffff');assert.equal(m.home_team.alternate_color,'CC0000');assert.equal(m.home_team.id,'370');assert.equal(m.home_team.links.length,1);
+ assert.equal(c.odds.length,2);
+});
+test('league file keeps the ESPN league payload, season metadata, coverage and extras',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-extra-'));
+ const meta={season:{year:2026},day:{date:'2026-12-09'},provider:{name:'ESPN'}};
+ await update({root,now:new Date('2026-12-09T12:00Z'),fetcher:async id=>({league:{slug:id,name:id,id:'700',calendarType:'day',calendarIsWhitelist:true,calendar:['2026-12-12T08:00Z']},matches:[],meta,coverage:{minimum_upcoming:5,upcoming_count:0,upcoming_shortfall:5,queried_dates:3}})});
+ const leagueFile=JSON.parse(await readFile(join(root,'api/leagues/eng.1.json'),'utf8'));
+ assert.equal(leagueFile.espn_league.slug,'eng.1');assert.equal(leagueFile.espn_league.calendar.length,1);
+ assert.equal(leagueFile.season.year,2026);assert.equal(leagueFile.provider.name,'ESPN');
+ assert.equal(leagueFile.coverage.upcoming_shortfall,5);
+ assert.equal(leagueFile.extras.standings,'standings/eng.1.json');assert.equal(leagueFile.extras.news,'news/eng.1.json');
 });
