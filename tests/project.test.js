@@ -10,10 +10,12 @@ import {update,saveChanged} from '../src/update.js';
 import {createHandler} from '../src/handler.js';
 import {LEAGUE_IDS} from '../src/leagues.js';
 const league={slug:'eng.1',name:'English Premier League'};
-const fixture=(id='101',state='pre',score='0')=>({id,date:'2026-11-21T20:00:00Z',name:'Home vs Away',competitions:[{status:{type:{state},displayClock:'67:00'},competitors:[{homeAway:'home',score,team:{displayName:'Home'}},{homeAway:'away',score:'1',team:{displayName:'Away'}}]}]});
+const fixture=(id='101',state='pre',score='0',completed=false)=>({id,date:'2026-11-21T20:00:00Z',name:'Home vs Away',competitions:[{status:{type:{state,completed},displayClock:'67:00'},competitors:[{homeAway:'home',score,team:{displayName:'Home'}},{homeAway:'away',score:'1',team:{displayName:'Away'}}]}]});
+// The real ESPN event that exposed the bug: kickoff still ahead, status STATUS_SUSPENDED.
+const suspended=()=>({id:'401882849',date:'2026-12-09T19:00:00Z',name:'Athletic Club at Rayo Vallecano',shortName:'ATH @ RAY',competitions:[{status:{displayClock:"33'",period:1,type:{id:'8',name:'STATUS_SUSPENDED',state:'post',completed:false,description:'Suspended',detail:'Suspended',shortDetail:'Susp'}},competitors:[{homeAway:'home',score:'0',winner:false,team:{displayName:'Rayo Vallecano',abbreviation:'RAY'}},{homeAway:'away',score:'0',winner:false,team:{displayName:'Athletic Club',abbreviation:'ATH'}}]}]});
 test('pre: preserve original names, null missing values and pre scores',()=>{const m=normalizeEvent(fixture(),league);assert.equal(m.state,'pre');assert.equal(m.home_score,null);assert.equal(m.home_team.logo,null);assert.equal(m.venue,null);assert.equal(m.minute,null);});
 test('live: ESPN clock and numeric scores update',()=>{const a=normalizeEvent(fixture('101','in','2'),league),b=normalizeEvent(fixture('101','in','3'),league);assert.equal(a.minute,'67:00');assert.equal(b.home_score,3);});
-test('post removed; live/pre retained; unique IDs; chronological order',()=>{const list=['pre','in','post'].map((s,i)=>normalizeEvent(fixture(String(i),s),league));assert.equal(list[2],null);assert.equal(filterMatches([...list,list[0]]).length,2);});
+test('completed post removed; live/pre retained; unique IDs; chronological order',()=>{const list=['pre','in','post'].map((s,i)=>normalizeEvent(fixture(String(i),s,'0',s==='post'),league));assert.equal(list[2],null);assert.equal(filterMatches([...list,list[0]]).length,2);});
 test('invalid state/schema rejected, never silently treated as empty',()=>{assert.throws(()=>normalizeEvent(fixture('1','unknown'),league));});
 test('HTTP errors and invalid ESPN JSON do not become empty successes',async()=>{
  await assert.rejects(fetchScoreboard('eng.1','20261121',{retries:0,fetchImpl:async()=>({ok:false,status:403})}));
@@ -23,10 +25,42 @@ test('HTTP errors and invalid ESPN JSON do not become empty successes',async()=>
 test('prior cached dates outside horizon are rechecked',()=>{const dates=dateQueries({matches:[{date:'2026-10-01T20:00Z'},{date:'2026-12-05T20:00Z'}]},new Date('2026-11-21T18:00Z'));assert.ok(dates.includes('20261001'));assert.ok(dates.includes('20261205'));});
 test('in to post transition is removed on authoritative refresh; valid empty supported',async()=>{
  const old={matches:[normalizeEvent(fixture('101','in'),league)]};
- const result=await fetchMatches('eng.1',old,{now:new Date('2026-11-21'),fetcher:async()=>({leagues:[league],events:[fixture('101','post')]})});assert.deepEqual(result.matches,[]);
+ const result=await fetchMatches('eng.1',old,{now:new Date('2026-11-21'),fetcher:async()=>({leagues:[league],events:[fixture('101','post','0',true)]})});assert.deepEqual(result.matches,[]);
  const empty=await fetchMatches('eng.1',null,{now:new Date('2026-11-21'),fetcher:async()=>({leagues:[league],events:[]})});assert.deepEqual(empty.matches,[]);
 });
 test('missing prior event is uncertain, not permission to delete pre/in',async()=>{await assert.rejects(fetchMatches('eng.1',{matches:[normalizeEvent(fixture(),league)]},{now:new Date('2026-11-21'),fetcher:async()=>({leagues:[league],events:[]})}));});
+test('suspended match with a future kickoff stays in the feed with its status carried through',()=>{
+ const m=normalizeEvent(suspended(),league);
+ assert.ok(m,'a suspended match must not be dropped');
+ assert.equal(m.state,'post');assert.equal(m.status_type_name,'STATUS_SUSPENDED');assert.equal(m.status_short_detail,'Susp');
+ assert.equal(m.status_completed,false);assert.equal(m.status_display_clock,"33'");
+ assert.equal(m.live,false);assert.equal(m.finished,false);assert.equal(m.suspended,true);
+ assert.equal(m.winner,null,'a suspended match is not a draw');
+ assert.equal(m.home_score,0);assert.equal(m.away_score,0);
+ assert.deepEqual(filterMatches([m]).map(x=>x.id),['401882849']);
+});
+test('postponed, delayed and abandoned matches are kept; only a completed match is dropped',()=>{
+ for(const [name,detail] of [['STATUS_POSTPONED','Postponed'],['STATUS_DELAYED','Delayed'],['STATUS_ABANDONED','Abandoned'],['STATUS_SUSPENDED','Suspended']]){
+  const e=suspended();e.competitions[0].status.type={...e.competitions[0].status.type,name,detail,shortDetail:detail};
+  const m=normalizeEvent(e,league);assert.ok(m,`${name} must be kept`);assert.equal(m.finished,false);assert.equal(m.suspended,true);
+ }
+ const done=suspended();done.competitions[0].status.type={id:'28',name:'STATUS_FULL_TIME',state:'post',completed:true,description:'Full Time',detail:'FT',shortDetail:'FT'};
+ assert.equal(normalizeEvent(done,league),null,'a completed match must still be dropped');
+ assert.deepEqual(filterMatches([normalizeEvent(done,league),normalizeEvent(suspended(),league)]).map(m=>m.id),['401882849']);
+});
+test('the suspended match survives a full fetch and reaches the written league file',async()=>{
+ const now=new Date('2026-12-09T17:00:00Z');
+ const r=await fetchMatches('eng.1',null,{now,fetcher:async()=>({leagues:[league],events:[suspended()]})});
+ assert.equal(r.matches.length,1);assert.equal(r.matches[0].status_type_name,'STATUS_SUSPENDED');assert.equal(r.matches[0].suspended,true);
+ const root=await mkdtemp(join(tmpdir(),'football-suspended-'));
+ await update({root,now,fetcher:async id=>({league:{slug:id,name:id},matches:[normalizeEvent(suspended(),league)]})});
+ const file=JSON.parse(await readFile(join(root,'api/leagues/eng.1.json'),'utf8'));
+ assert.equal(file.matches.length,1);assert.equal(file.matches[0].state,'post');assert.equal(file.matches[0].suspended,true);
+});
+test('a non-completed match ESPN stops returning is reported, not fatal to the league',async()=>{
+ const gone=await fetchMatches('eng.1',{matches:[normalizeEvent(suspended(),league)]},{now:new Date('2026-12-09T17:00:00Z'),fetcher:async()=>({leagues:[league],events:[]})});
+ assert.deepEqual(gone.matches,[]);assert.deepEqual(gone.coverage.previously_tracked_absent,['401882849']);
+});
 test('12-league update, failure isolation, aggregate, JSON validity, no unchanged rewrites',async()=>{
  const root=await mkdtemp(join(tmpdir(),'football-test-'));const now=new Date('2026-11-21T18:00Z');
  const good=async id=>({league:{slug:id,name:id},matches:[]});
