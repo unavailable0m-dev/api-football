@@ -29,7 +29,11 @@ export async function matchDetails(matches,raws,root,now){
   const hours=(Date.parse(m.date)-now)/36e5;
   // Live and near matches refresh every run; a suspended/postponed match older than two days stops being hot.
   const hot=m.state==='in'||(hours<72&&hours>-48);
-  const fresh=old&&now-Date.parse(old.fetched_at)<(hot?0:6*36e5);
+  // Also refetch when the stored match copy no longer matches the live one: otherwise a
+  // detail file keeps old ticket prices, odds and derived flags for up to six hours and
+  // disagrees with the league file for the same match.
+  const unchanged=old&&JSON.stringify(old.match)===JSON.stringify(m);
+  const fresh=old&&unchanged&&now-Date.parse(old.fetched_at)<(hot?0:6*36e5);
   if(fresh){res.skipped++;return;}
   try{
    const summary=await get(`${SITE}/${m.league_id}/summary?event=${m.id}`);
