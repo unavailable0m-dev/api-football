@@ -10,10 +10,11 @@ export function dateQueries(previous,now=new Date(),horizon=7){
  return [...dates,...[...extra].sort()];
 }
 export async function fetchMatches(id,previous,{now=new Date(),fetcher=fetchScoreboard}={}){
- const raw=new Map(),queried=new Set(),observed=new Set(),found=[];let league;
+ const raw=new Map(),queried=new Set(),observed=new Set(),found=[];let league,meta=null;
  const query=async date=>{
    const body=await fetcher(id,date);queried.add(date);
    league??=body.leagues.find(l=>l.slug===id);
+   meta??={season:body.season??null,day:body.day??null,provider:body.provider??null};
    for(const event of body.events){observed.add(String(event.id));const match=normalizeAny(event,league);found.push(match);raw.set(match.id,event);}
  };
  const upcoming=()=>filterMatches(found).filter(m=>m.state==='pre').length;
@@ -28,5 +29,5 @@ export async function fetchMatches(id,previous,{now=new Date(),fetcher=fetchScor
  for(const date of candidates){if(upcoming()>=5)break;if(!queried.has(date))await query(date);}
  for(const old of previous?.matches??[])if(!observed.has(old.id))throw new Error(`Previously tracked event ${old.id} absent from ESPN; status unverified`);
  const matches=filterMatches(found),count=matches.filter(m=>m.state==='pre').length;
- return {league,matches,raw,coverage:{minimum_upcoming:5,upcoming_count:count,upcoming_shortfall:Math.max(0,5-count),discovery:validCalendar?'ESPN season calendar':'90-day daily fallback',queried_dates:queried.size,searched_until:[...queried].sort().at(-1),calendar_end:league.calendarEndDate??null}};
+ return {league,matches,raw,meta:meta??{season:null,day:null,provider:null},coverage:{minimum_upcoming:5,upcoming_count:count,upcoming_shortfall:Math.max(0,5-count),discovery:validCalendar?'ESPN season calendar':'90-day daily fallback',queried_dates:queried.size,searched_until:[...queried].sort().at(-1),calendar_end:league.calendarEndDate??null}};
 }

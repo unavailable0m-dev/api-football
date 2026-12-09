@@ -16,7 +16,11 @@ export async function update({root=process.cwd(),now=new Date(),fetcher=fetchMat
      const result=await fetcher(id,previous,{now});
      // Keep data files untouched when payload is unchanged; health tracks successful checks.
      const identical=previous&&previous.league_name===result.league.name&&JSON.stringify(previous.matches)===JSON.stringify(result.matches);
-     const current=identical?{...previous,stale:false}:leagueJSON(id,result.league.name,result.matches,timestamp);
+     const current=identical?{...previous,stale:false}:leagueJSON(id,result.league.name,result.matches,timestamp,{
+       // League-level ESPN payload and pointers to the per-league ESPN extras, kept alongside the matches.
+       espn_league:result.league??null,season:result.meta?.season??null,day:result.meta?.day??null,provider:result.meta?.provider??null,
+       coverage:result.coverage??null,
+       extras:{standings:`standings/${id}.json`,scorers:`scorers/${id}.json`,teams:`teams/${id}.json`,news:`news/${id}.json`}});
      await saveChanged(file,current);leagues.push(current);rawByLeague.set(id,result.raw);
      health.leagues[id]={status:'ok',last_success:timestamp,last_change:current.last_update,error:null,...result.coverage};
    }catch(e){
