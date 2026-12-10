@@ -290,6 +290,19 @@ test('a carried live match is flagged unverified; a carried finished one is not'
  const seen=buildEntry({leagueId:'eng.1',leagueName:'x',matches:[live,done],observedIds:new Set(['x','y']),previous:null});
  assert.equal(seen.matches[0].unverified,false);
 });
+test('stored flattened items survive the next run instead of being dropped',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-keep-'));
+ const f1=normalizeAny(ev('401','2026-12-08T17:00Z','post','2','1',true),league);
+ const f2=normalizeAny(ev('402','2026-12-05T15:00Z','post','0','0',true),league);
+ await update({root,now:new Date('2026-12-09T21:00:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:id==='eng.1'?[f1,f2]:[]})});
+ const first=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues.find(e=>e.league_id==='eng.1');
+ assert.equal(first.count,2);
+ // Second run sees no match today and must still carry the two stored flattened items.
+ await update({root,now:new Date('2026-12-09T22:00:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:[]})});
+ const second=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues.find(e=>e.league_id==='eng.1');
+ assert.equal(second.count,2,'stored flattened matches are carried, not dropped');
+ assert.deepEqual(second.matches.map(i=>i.id),['401','402']);
+});
 test('a first run that cannot reach ESPN says so instead of claiming no match has started',async()=>{
  const root=await mkdtemp(join(tmpdir(),'football-stale-'));
  await update({root,now:new Date('2026-12-09T21:00:00Z'),fetcher:async()=>{throw new Error('offline');}});

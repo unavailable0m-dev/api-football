@@ -43,7 +43,10 @@ export async function update({root=process.cwd(),now=new Date(),fetcher=fetchMat
  // holding fewer than ten is searched backwards through its own past, at most once every
  // six hours: older results never change, so there is nothing to re-check.
  const SIX_HOURS=6*60*60*1000;
- const previousMatches=e=>Array.isArray(e?.matches)?e.matches.map(x=>x?.match).filter(Boolean):(e?.match?[e.match]:[]);
+ // Stored items may be the older nested shape (`{state,match}`) or the flattened one,
+ // where the match fields sit on the item itself. Reading only the nested key dropped
+ // every stored match once the file was written flattened.
+ const previousMatches=e=>Array.isArray(e?.matches)?e.matches.map(x=>x?.match??(x?.id!=null?x:null)).filter(Boolean):(e?.match?[e.match]:[]);
  const freshHistory=e=>{const at=e?.history_checked_at;return !!at&&now-Date.parse(at)<SIX_HOURS;};
  const lastEntries0=new Map(LEAGUE_IDS.map(id=>{const seen=lastSeen.get(id)??{ok:false,name:null,started:[]},previous=previousLastByLeague.get(id)??null;
   return [id,{seen,previous,matches:mergeStarted(seen.started,previousMatches(previous))}];}));
