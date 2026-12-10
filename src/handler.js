@@ -17,6 +17,24 @@ export function createHandler(fetchImpl=fetch,clock=Date.now){const memory=new M
   catch{res.statusCode=404;res.end(JSON.stringify({error:'Not found'}));}
   return;
  }
+ // Last started match per league: /api/last-started and /api/last-started/{league_id}.
+ // Same rule as the feed: the route reads the stored GitHub snapshot, never ESPN.
+ const LAST='last-started';
+ if(segments[0]==='api'&&segments[1]===LAST&&(segments.length===2||(segments.length===3&&supported(segments[2])))){
+  const path=segments.length===2?`${LAST}.json`:`${LAST}/${segments[2]}.json`;
+  try{
+   const now=clock();const data=await cached(path,fetchImpl,now,memory);
+   const health=await cached('health.json',fetchImpl,now,memory).catch(()=>({body:null,cached:true}));
+   const body=data.body,single=segments.length===3;
+   if(single?!body.league_id:!Array.isArray(body.leagues))throw new Error('Invalid stored snapshot');
+   const h=health.body??{},ids=single?[body.league_id]:body.leagues.map(e=>e.league_id);
+   const checks=Object.fromEntries(ids.map(i=>[i,h.leagues?.[i]??{status:'unavailable',last_success:null}]));
+   const stale=data.cached||health.cached||ids.some(i=>checks[i].status!=='ok'||!checks[i].last_success||now-Date.parse(checks[i].last_success)>10*60000);
+   res.setHeader('Cache-Control',stale?'no-store':'public, max-age=30, s-maxage=30');res.statusCode=200;
+   res.end(req.method==='HEAD'?undefined:JSON.stringify({...body,source:'ESPN',stale,last_check:h.last_attempt??null,league_health:checks}));
+  }catch{res.statusCode=503;res.setHeader('Cache-Control','no-store');res.end(JSON.stringify({error:'Stored ESPN data unavailable',stale:true,total_leagues:0,leagues:[],last_check:null}));}
+  return;
+ }
  if(segments.length===2&&segments[0]==='api'&&segments[1]==='health'){try{const d=await cached('health.json',fetchImpl,clock(),memory);res.statusCode=200;res.end(JSON.stringify(d.body));}catch{res.statusCode=503;res.end(JSON.stringify({error:'unavailable'}));}return;}
  const id=segments.length===2&&segments[0]==='api'?segments[1]:null;
  if(id!=='all'&&!supported(id)){res.statusCode=404;res.end(JSON.stringify({error:'Unsupported route',supported_leagues:LEAGUE_IDS}));return;}

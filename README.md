@@ -22,7 +22,16 @@ Verified anonymously on 2026-11-21. No token or sign-in required.
 | tur.1 | https://api-football-vbqq.netlify.app/api/tur.1 |
 | sco.1 | https://api-football-vbqq.netlify.app/api/sco.1 |
 
+Last started match per league:
+
+| Route | Live URL |
+| --- | --- |
+| last-started (all 12 leagues) | https://api-football-vbqq.netlify.app/api/last-started |
+| last-started/{league_id} | https://api-football-vbqq.netlify.app/api/last-started/eng.1 |
+
 Raw aggregate: https://raw.githubusercontent.com/unavailable0m-dev/api-football/refs/heads/main/api/all.json
+
+Raw last-started: https://raw.githubusercontent.com/unavailable0m-dev/api-football/refs/heads/main/api/last-started.json
 
 Refresh health: https://raw.githubusercontent.com/unavailable0m-dev/api-football/main/api/health.json
 
@@ -32,6 +41,9 @@ The dynamic host is deployed on Netlify Free. Its routes read changing GitHub sn
 
 - Stored aggregate: `api/all.json`
 - Stored league: `api/leagues/{league_id}.json`
+- Stored last-started aggregate: `api/last-started.json`
+- Stored last-started league: `api/last-started/{league_id}.json`
+- Dynamic last-started: `/api/last-started` and `/api/last-started/{league_id}`
 - Refresh health: `api/health.json`
 - Dynamic aggregate: `/api/all`
 - Dynamic league: `/api/{league_id}`
@@ -66,6 +78,19 @@ npm start
 The cron requests a run at minutes 2,7,12,...57 (every 5 minutes, offset from the busy hour boundary), with manual dispatch also available. GitHub can delay/drop runs and disable inactive scheduled public workflows. This is not a guaranteed five-minute service-level agreement. Runs are serialized with one concurrency group. Workflow timeout is 12 minutes. Failures are visible as failed runs after healthy data has been committed.
 
 ESPN's tested scoreboard date-range query returned HTTP 400 in this environment. The updater queries individual UTC dates from three days back through seven days ahead, inclusive, and rechecks every previously cached match date outside that window. The three-day look-back is what keeps a match that was suspended, postponed or delayed around kickoff: it keeps its original date, so a later run only sees it again if that date is still queried. When a league has fewer than five upcoming (`pre`) matches, discovery follows ESPN's own season calendar whitelist in chronological order until at least five are found. It does not cap the result at five or discard live matches. The calendar search is bounded to one year ahead; if ESPN supplies no valid day-calendar whitelist, a bounded 90-day daily fallback is used. If the published schedule is exhausted, only real matches are returned and health reports `upcoming_count`, `upcoming_shortfall`, `discovery`, `queried_dates`, `searched_until` and `calendar_end`. A missing fifth match is never invented. A source outage still preserves prior valid data with stale status. There are normally 11 daily requests per league (132 per refresh), with extra requests only for tracked old dates or minimum-five discovery. Three league workers run concurrently with sequential date requests. Each request has a 20-second timeout and up to two retries. No safe ESPN rate or uptime guarantee is assumed.
+
+## Last started match, one per league
+
+`/api/last-started` returns, for each of the 12 leagues, the most recent match that has actually been on: the one in progress if the league has one, otherwise the most recently finished one. A fixture that has not kicked off is never returned, however close in time it is. `/api/last-started/{league_id}` returns the same entry for one league.
+
+- Live always wins over finished, whatever the kickoff times say. With nothing live, the latest kickoff wins, then the higher event id, so the pick is stable between runs.
+- `state` is `live`, `finished`, or `stopped` for a match that kicked off and never completed (suspended, abandoned, delayed in play). `match.state` still carries ESPN's own `pre`/`in`/`post`.
+- A postponed or canceled fixture never counts as started, and neither does a `post` ESPN still reports on a `0'` clock. Those are excluded exactly as the feed excludes a placeholder score.
+- A league with no started match is explicit: `found: false`, `state: null`, `match: null` and a `note`. No pre-match is ever substituted.
+- `match` is the same object the main feed serves, with every ESPN field. The aggregate also reports `live_count`, `finished_count`, `stopped_count` and `empty_count`.
+- The stored files (`api/last-started.json`, `api/last-started/{league_id}.json`) change only when a match does, so freshness comes from `api/health.json`: `last_attempt` plus a `last_started` block of counts. The dynamic route adds `last_check` and `league_health`, and sets `stale` on the same 10-minute rule as the feed.
+- The pick is carried between runs, so a finished match that has left the feed still stands as its league's last match. `unverified: true` marks a carried match that this run's ESPN data did not include.
+- When a league has nothing stored, the updater searches backwards up to 21 days (`BACKFILL_DAYS`) once, and again at most every six hours, so a league on a break reports the last match it played instead of an empty slot.
 
 ## Match correctness
 

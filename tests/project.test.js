@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {normalizeEvent,normalizeEventLegacy,filterMatches} from '../src/filterMatches.js';
+import {normalizeEvent,normalizeEventLegacy,filterMatches,normalizeAny} from '../src/filterMatches.js';
 import {fetchScoreboard} from '../src/espn.js';
 import {fetchMatches,dateQueries} from '../src/fetchMatches.js';
 import {update,saveChanged} from '../src/update.js';
 import {matchDetails} from '../src/extra.js';
 import {createHandler} from '../src/handler.js';
 import {LEAGUE_IDS} from '../src/leagues.js';
+import {hasStarted,pickLastStarted,chooseLastStarted,backfillStarted} from '../src/lastStarted.js';
 const league={slug:'eng.1',name:'English Premier League'};
 const fixture=(id='101',state='pre',score='0',completed=false)=>({id,date:'2026-11-21T20:00:00Z',name:'Home vs Away',competitions:[{status:{type:{state,completed},displayClock:'67:00'},competitors:[{homeAway:'home',score,team:{displayName:'Home'}},{homeAway:'away',score:'1',team:{displayName:'Away'}}]}]});
 // The real ESPN event that exposed the bug: kickoff still ahead, status STATUS_SUSPENDED.
@@ -218,4 +219,69 @@ test('a detail file is refetched when its stored match copy changed, skipped whe
   assert.equal(JSON.parse(await readFile(join(root,'api/matches/101.json'),'utf8')).match.status_detail,m.status_detail);
   assert.equal(JSON.parse(await readFile(join(root,'api/matches/102.json'),'utf8')).summary.kept,true);
  } finally {globalThis.fetch=realFetch;}
+});
+
+const stopped=(name,clock,date='2026-12-09T19:00:00Z')=>{const e=suspended();e.date=date;e.competitions[0].status={...e.competitions[0].status,displayClock:clock,type:{...e.competitions[0].status.type,name}};return normalizeAny(e,league);};
+test('a fixture that never kicked off is never "the last match on"',()=>{
+ assert.equal(hasStarted(normalizeAny(fixture('101','pre'),league)),false,'a pre match has not started');
+ assert.equal(hasStarted(stopped('STATUS_POSTPONED',"0'")),false);
+ assert.equal(hasStarted(stopped('STATUS_CANCELED',"0'")),false);
+ assert.equal(hasStarted(stopped('STATUS_SUSPENDED',"33'")),true,'a suspended match did start');
+ assert.equal(hasStarted(stopped('STATUS_ABANDONED',"61'")),true);
+ assert.equal(hasStarted(stopped('STATUS_DELAYED',"67'")),true);
+ assert.equal(hasStarted(normalizeAny({...fixture('102','post','2',true),date:'2026-12-08T20:00:00Z'},league)),true,'a finished match started');
+ assert.equal(pickLastStarted([normalizeAny(fixture('101','pre'),league)]),null);
+});
+test('a live match wins over a finished one whatever the kickoff times say',()=>{
+ const live=normalizeAny({...fixture('301','in','1'),date:'2026-12-09T18:00:00Z'},league);
+ const done=normalizeAny({...fixture('302','post','2',true),date:'2026-12-09T21:00:00Z'},league);
+ assert.equal(pickLastStarted([done,live]).id,'301');
+ assert.equal(pickLastStarted([live,done]).id,'301');
+ const old=normalizeAny({...fixture('303','post','1',true),date:'2026-12-01T18:00:00Z'},league);
+ assert.equal(pickLastStarted([old,done]).id,'302','with nothing live the latest finish wins');
+});
+test('a stored live match is not left live once ESPN reports it finished',()=>{
+ const live=normalizeAny(fixture('401','in','1'),league),done=normalizeAny({...fixture('401','post','2',true),date:'2026-11-21T20:00:00Z'},league);
+ assert.equal(chooseLastStarted(done,{found:true,match:live}).state,'post');
+ assert.equal(chooseLastStarted(null,{found:true,match:live}).state,'in','an unobserved stored match is carried, not invented');
+});
+test('a league with nothing stored is searched backwards for its last played match',async()=>{
+ const calls=[];
+ const r=await backfillStarted('eng.1',{now:new Date('2026-12-09T12:00:00Z'),fetcher:async(id,date)=>{calls.push(date);return {leagues:[league],events:date==='20261204'?[suspended()]:[]};}});
+ assert.ok(r.match,'the match five days back is found');assert.equal(r.searched,5);assert.equal(calls.length,5);
+ const none=await backfillStarted('eng.1',{now:new Date('2026-12-09T12:00:00Z'),days:3,fetcher:async()=>({leagues:[league],events:[]})});
+ assert.equal(none.match,null);assert.equal(none.searched,3);
+});
+test('last-started snapshot: one started match per league, never a pre fixture, empty stated',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-last-'));
+ const finished=normalizeAny({...fixture('201','post','2',true),date:'2026-12-08T20:00:00Z'},league);
+ const live=normalizeAny({...fixture('202','in','1'),date:'2026-12-09T20:00:00Z'},league);
+ const upcoming=normalizeAny({...fixture('203','pre','0'),date:'2026-12-12T20:00:00Z'},league);
+ await update({root,now:new Date('2026-12-09T21:00:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:id==='eng.1'?[finished,live,upcoming]:[upcoming]})});
+ const snap=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8'));
+ assert.equal(snap.total_leagues,12);assert.equal(snap.live_count,1);assert.equal(snap.empty_count,11);
+ const eng=snap.leagues.find(e=>e.league_id==='eng.1');
+ assert.equal(eng.found,true);assert.equal(eng.state,'live');assert.equal(eng.match.id,'202');assert.equal(eng.unverified,false);
+ for(const e of snap.leagues){if(e.found)assert.notEqual(e.match.state,'pre',`${e.league_id} returned a not-started match`);else{assert.equal(e.match,null);assert.ok(e.note);}}
+ const esp=snap.leagues.find(e=>e.league_id==='esp.1');assert.equal(esp.found,false);assert.equal(esp.state,null);
+ assert.equal(JSON.parse(await readFile(join(root,'api/last-started/eng.1.json'),'utf8')).match.id,'202');
+ // A finished match leaves the feed but stays the league's last started match.
+ await update({root,now:new Date('2026-12-09T21:05:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:id==='eng.1'?[upcoming]:[upcoming]})});
+ const carried=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues.find(e=>e.league_id==='eng.1');
+ assert.equal(carried.match.id,'202');assert.equal(carried.unverified,true,'carried, and marked as not seen in this run');
+});
+test('last-started routes serve the stored snapshot, 404 an unsupported league, 503 without one',async()=>{
+ const time=Date.now();
+ const snap={source:'ESPN',stale:false,total_leagues:12,live_count:1,finished_count:10,stopped_count:0,empty_count:1,
+  leagues:LEAGUE_IDS.map((id,i)=>({league_id:id,league_name:id,found:i!==0,state:i===1?'live':'finished',match:i!==0?{id:String(i)}:null,stale:false,unverified:false}))};
+ const health={last_attempt:new Date(time).toISOString(),leagues:Object.fromEntries(LEAGUE_IDS.map(id=>[id,{status:'ok',last_success:new Date(time).toISOString()}]))};
+ const h=createHandler(async url=>{const u=String(url);return {ok:true,json:async()=>u.endsWith('health.json')?health:u.includes('last-started/')?snap.leagues.find(e=>u.endsWith(`${e.league_id}.json`)):snap};},()=>time);
+ const r=response();await h({url:'/api/last-started',method:'GET'},r);
+ assert.equal(r.statusCode,200);const body=JSON.parse(r.body);
+ assert.equal(body.leagues.length,12);assert.equal(body.last_check,health.last_attempt);assert.equal(body.stale,false);
+ const one=response();await h({url:'/api/last-started/esp.1',method:'GET'},one);
+ assert.equal(one.statusCode,200);assert.equal(JSON.parse(one.body).league_id,'esp.1');
+ const bad=response();await h({url:'/api/last-started/not-real',method:'GET'},bad);assert.equal(bad.statusCode,404);
+ const missing=createHandler(async()=>{throw new Error('offline');},()=>time);
+ const m=response();await missing({url:'/api/last-started',method:'GET'},m);assert.equal(m.statusCode,503);
 });
