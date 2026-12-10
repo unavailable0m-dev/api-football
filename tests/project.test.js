@@ -285,3 +285,28 @@ test('last-started routes serve the stored snapshot, 404 an unsupported league, 
  const missing=createHandler(async()=>{throw new Error('offline');},()=>time);
  const m=response();await missing({url:'/api/last-started',method:'GET'},m);assert.equal(m.statusCode,503);
 });
+
+test('an observed match beats a carried one, so a stale live cannot outrank a newer result',()=>{
+ const oldLive=normalizeAny({...fixture('501','in','1'),date:'2026-12-05T19:00:00Z'},league);
+ const newerDone=normalizeAny({...fixture('502','post','2',true),date:'2026-12-08T19:00:00Z'},league);
+ const picked=chooseLastStarted(newerDone,{found:true,match:oldLive});
+ assert.equal(picked.id,'502','the match this run actually saw wins');
+ assert.equal(picked.state,'post');
+ assert.equal(chooseLastStarted(null,{found:true,match:oldLive}).id,'501','with nothing observed the stored match is still carried');
+});
+test('last-started points at no detail file that 404s, and never mutates the feed match',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-detail-'));
+ const live=normalizeAny(fixture('601','in','1'),league);
+ assert.equal(live.detail_file,'matches/601.json');
+ await update({root,now:new Date('2026-12-09T21:00:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:id==='eng.1'?[live]:[]})});
+ const snap=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues.find(e=>e.league_id==='eng.1');
+ assert.equal(snap.match.detail_file,null,'the detail file only exists for matches still in the feed');
+ const feed=JSON.parse(await readFile(join(root,'api/leagues/eng.1.json'),'utf8'));
+ assert.equal(feed.matches[0].detail_file,'matches/601.json','the feed keeps its own detail_file');
+});
+test('a first run that cannot reach ESPN says so instead of claiming no match has started',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-stale-'));
+ await update({root,now:new Date('2026-12-09T21:00:00Z'),fetcher:async()=>{throw new Error('offline');}});
+ const e=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues[0];
+ assert.equal(e.found,false);assert.equal(e.stale,true);assert.match(e.note,/could not refresh/);
+});

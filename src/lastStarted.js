@@ -31,11 +31,13 @@ export function pickLastStarted(matches){
  return pool.length?pool.slice().sort(newest)[0]:null;
 }
 // The same event keeps its freshest status: a match stored as live must not stay live
-// after ESPN reports it finished.
+// after ESPN reports it finished. A match this run's data did not include is never
+// evidence that a match is on now, so an observed pick always beats a carried one.
 export function chooseLastStarted(candidate,previous){
  const stored=previous?.found?previous.match:null;
  if(candidate&&stored&&String(candidate.id)===String(stored.id))return candidate;
- return pickLastStarted([candidate,stored]);
+ if(candidate)return candidate;
+ return pickLastStarted([stored]);
 }
 // One league's most recent started match, searched backwards a day at a time. ESPN
 // refuses a date range on this endpoint, so this is the only way to look before the
@@ -60,9 +62,13 @@ export function buildEntry({leagueId,leagueName,chosen,fromRun,previous,stale=fa
  const base={league_id:leagueId,league_name:leagueName,stale};
  const backfill_at=backfillAt??previous?.backfill_at??null;
  if(!chosen)return {...base,found:false,state:null,match:null,unverified:false,backfill_at,
-  note:`No match has started in the last ${BACKFILL_DAYS} days`};
+  note:stale?'No started match available: this run could not refresh the league from ESPN'
+   :`No match has started in the last ${BACKFILL_DAYS} days`};
  const state=chosen.state==='in'?'live':chosen.finished?'finished':'stopped';
- return {...base,found:true,state,match:chosen,unverified:!fromRun,backfill_at};
+ // The per-match detail file is kept only for matches still in the feed, so a finished
+ // match has none: null it here rather than point at a file that 404s. match.link still
+ // opens the full ESPN match page. Copied, never mutated: the feed shares these objects.
+ return {...base,found:true,state,match:{...chosen,detail_file:null},unverified:!fromRun,backfill_at};
 }
 // No per-run timestamp: the file only changes when a match does, and freshness comes
 // from api/health.json (last_attempt), the same source the main feed uses.
