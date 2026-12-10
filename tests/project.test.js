@@ -269,7 +269,9 @@ test('last-started snapshot: up to ten started matches per league, never a pre f
  const eng=snap.leagues.find(e=>e.league_id==='eng.1'),esp=snap.leagues.find(e=>e.league_id==='esp.1'),ita=snap.leagues.find(e=>e.league_id==='ita.1');
  assert.equal(eng.count,3);assert.equal(eng.matches.length,3);assert.equal(eng.live,true);assert.equal(eng.live_count,1);
  assert.deepEqual(eng.matches.map(i=>i.id),['201','202','203'],'live first, then newest kickoff');
- assert.deepEqual(eng.matches.map(i=>i.state),['live','finished','finished']);
+ assert.deepEqual(eng.matches.map(i=>i.match_state),['live','finished','finished']);
+ assert.equal(eng.matches[0].state,'in','ESPN state is untouched on the item');
+ assert.deepEqual(Object.keys(eng.matches[0]).sort(),Object.keys(live).concat(['match_state','unverified']).sort(),'item carries exactly the feed fields plus match_state and unverified');
  assert.equal(eng.matches[0].detail_file,null);assert.equal(eng.matches[0].date,'2026-12-09T20:00Z','match fields sit on the item');assert.ok(eng.matches[0].home_team,'home_team sits on the item');assert.equal(eng.matches[0].match,undefined,'no nested match object');
  assert.equal(esp.count,1);assert.equal(esp.shortfall,9);assert.equal(esp.live,false);assert.match(esp.note,/Only 1 started match/);
  assert.equal(ita.found,false);assert.equal(ita.count,0);assert.equal(ita.live,false);

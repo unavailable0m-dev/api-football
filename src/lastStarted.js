@@ -78,23 +78,26 @@ export async function historyStarted(id,{now=new Date(),have=[],want=PER_LEAGUE,
 // still change; a finished result is final and is never flagged.
 export function buildEntry({leagueId,leagueName,matches,observedIds,previous,stale=false,historyAt=null}){
  const seen=observedIds??new Set();
- // Flattened: every match field sits on the item itself, so a widget reads
- // matches[0].date and matches[0].home_team directly. `state` here is the label
- // live/finished/stopped; ESPN's own pre/in/post stays in `status` and in `espn`.
- const items=(matches??[]).filter(hasStarted).map(m=>({...m,detail_file:null,state:stateOf(m),
+ // The item is the feed's own match object, field for field, so one widget works
+ // against either file: matches[0].date, matches[0].home_team, matches[0].state
+ // (ESPN's pre/in/post) and every other field read exactly as they do in all.json.
+ // Two fields are added: match_state is the started label live/finished/stopped, and
+ // unverified marks a carried match whose status could still change. detail_file is
+ // nulled because the per-match file is deleted once a match leaves the feed.
+ const items=(matches??[]).filter(hasStarted).map(m=>({...m,detail_file:null,match_state:stateOf(m),
   unverified:!seen.has(String(m.id))&&m.finished!==true}));
  const history_checked_at=historyAt??previous?.history_checked_at??null;
- const live_count=items.filter(i=>i.state==='live').length;
+ const live_count=items.filter(i=>i.match_state==='live').length;
  const base={league_id:leagueId,league_name:leagueName,stale,found:items.length>0,count:items.length,
   requested:PER_LEAGUE,shortfall:Math.max(0,PER_LEAGUE-items.length),live:live_count>0,live_count,
-  state:items.length?items[0].state:null,matches:items,history_checked_at};
+  state:items.length?items[0].match_state:null,matches:items,history_checked_at};
  if(!items.length)return {...base,note:stale?'No started match available: this run could not refresh the league from ESPN'
   :`No match has started in the last ${HISTORY_DAYS} days`};
  return {...base,note:items.length<PER_LEAGUE?`Only ${items.length} started match${items.length===1?'':'es'} available`:null};
 }
 export function lastStartedJSON(entries){
  const all=entries.flatMap(e=>e.matches);
- const count=s=>all.filter(i=>i.state===s).length;
+ const count=s=>all.filter(i=>i.match_state===s).length;
  return {source:'ESPN',stale:entries.some(e=>e.stale),total_leagues:entries.length,
   total_matches:all.length,live_count:count('live'),finished_count:count('finished'),
   stopped_count:count('stopped'),live_leagues:entries.filter(e=>e.live).length,
