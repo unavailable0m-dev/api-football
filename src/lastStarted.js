@@ -1,13 +1,16 @@
-// The last match each league actually had on. Not the next fixture: a match that has
+// The last matches each league actually had on. Not the next fixture: a match that has
 // never kicked off is never returned, however close in time it is.
 import {LEAGUE_IDS} from './leagues.js';
 import {normalizeAny} from './filterMatches.js';
 import {fetchScoreboard} from './espn.js';
 
 const day=d=>d.toISOString().slice(0,10).replaceAll('-','');
-// How far back a league with nothing stored is searched once, so a league on a break
-// still reports the last match it played instead of an empty slot.
-export const BACKFILL_DAYS=21;
+// How many started matches each league carries, and how far back the one-time search
+// for them may look.
+export const PER_LEAGUE=10;
+export const HISTORY_DAYS=120;
+// A backwards search stops here rather than sweeping the whole window day by day.
+export const MAX_HISTORY_REQUESTS=90;
 
 // A match has been on when ESPN has it live, or when it stopped after kickoff:
 // finished, suspended, abandoned or delayed in play. A fixture that never started -
@@ -20,66 +23,78 @@ export function hasStarted(m){
  if(m.postponed||m.canceled)return false;
  return m.finished===true||m.status_completed===true||m.minute!=null;
 }
+export const stateOf=m=>m.state==='in'?'live':m.finished?'finished':'stopped';
 const newest=(a,b)=>Date.parse(b.date)-Date.parse(a.date)||String(b.id).localeCompare(String(a.id));
-// A live match always wins over a finished one, whatever the kickoff times say.
-// Within the winning group the latest kickoff wins, then the higher event id, so the
-// pick is stable between runs.
-export function pickLastStarted(matches){
- const started=(matches??[]).filter(hasStarted);
- const live=started.filter(m=>m.state==='in');
- const pool=live.length?live:started;
- return pool.length?pool.slice().sort(newest)[0]:null;
+// Live matches first, each group newest kickoff first. Simultaneous kickoffs are all
+// kept, so there is no arbitrary pick between them; only the order is fixed.
+export function orderMatches(matches){
+ const live=matches.filter(m=>m.state==='in').slice().sort(newest);
+ const rest=matches.filter(m=>m.state!=='in').slice().sort(newest);
+ return [...live,...rest];
 }
-// The same event keeps its freshest status: a match stored as live must not stay live
-// after ESPN reports it finished. A match this run's data did not include is never
-// evidence that a match is on now, so an observed pick always beats a carried one.
-export function chooseLastStarted(candidate,previous){
- const stored=previous?.found?previous.match:null;
- if(candidate&&stored&&String(candidate.id)===String(stored.id))return candidate;
- if(candidate)return candidate;
- return pickLastStarted([stored]);
+// Everything a league has had on, newest first: this run's ESPN data wins over the
+// stored copy of the same event, so a match stored live takes its finished status as
+// soon as a run sees it finished.
+export function mergeStarted(observed,stored,limit=PER_LEAGUE){
+ const byId=new Map();
+ for(const m of stored??[])if(m&&m.id!=null)byId.set(String(m.id),m);
+ for(const m of observed??[])if(m&&m.id!=null)byId.set(String(m.id),m);
+ return orderMatches([...byId.values()].filter(hasStarted)).slice(0,limit);
 }
-// One league's most recent started match, searched backwards a day at a time. ESPN
-// refuses a date range on this endpoint, so this is the only way to look before the
-// updater's normal three-day window. Only runs when nothing is stored yet.
-export async function backfillStarted(id,{now=new Date(),days=BACKFILL_DAYS,fetcher=fetchScoreboard}={}){
+export function startedFrom(matches){return (matches??[]).filter(hasStarted);}
+// Past dates to search for more started matches: the league's own season calendar when
+// ESPN publishes a usable day whitelist, otherwise day by day.
+function pastDates(calendar,now,days){
+ const from=new Date(now);from.setUTCDate(from.getUTCDate()-days);
+ const out=new Set();
+ const valid=Array.isArray(calendar)&&calendar.length;
+ if(valid)for(const c of calendar){const t=new Date(c);if(Number.isFinite(t)&&t<now&&t>=from)out.add(day(t));}
+ if(!out.size)for(let i=1;i<=days;i++){const d=new Date(now);d.setUTCDate(d.getUTCDate()-i);out.add(day(d));}
+ return [...out].sort().reverse();
+}
+// Fill a league up to PER_LEAGUE from its own past. Only runs when a league has fewer
+// stored than asked for, and the caller throttles it: one search per league per six
+// hours is enough, because older results never change.
+export async function historyStarted(id,{now=new Date(),have=[],want=PER_LEAGUE,days=HISTORY_DAYS,calendar=null,fetcher=fetchScoreboard}={}){
+ const found=new Map((have??[]).filter(hasStarted).map(m=>[String(m.id),m]));
  const errors=[];
- for(let back=1;back<=days;back++){
-  const d=new Date(now);d.setUTCDate(d.getUTCDate()-back);
+ let requests=0;
+ for(const ds of pastDates(calendar,now,days)){
+  if(found.size>=want||requests>=MAX_HISTORY_REQUESTS)break;
+  requests++;
   let body;
-  try{body=await fetcher(id,day(d));}catch(e){errors.push(`${day(d)} ${String(e.message).slice(0,120)}`);continue;}
+  try{body=await fetcher(id,ds);}catch(e){errors.push(`${ds} ${String(e.message).slice(0,80)}`);continue;}
   const league=body.leagues?.find(l=>l.slug===id);
-  if(!league||!Array.isArray(body.events)||!body.events.length)continue;
-  const found=pickLastStarted(body.events.map(e=>normalizeAny(e,league)));
-  if(found)return {match:found,searched:back,errors};
+  if(!league)continue;
+  for(const event of body.events??[]){
+   let m;try{m=normalizeAny(event,league);}catch{continue;}
+   if(hasStarted(m))found.set(String(m.id),m);
+  }
  }
- return {match:null,searched:days,errors};
+ return {matches:mergeStarted([...found.values()],have),requests,errors,searched:pastDates(calendar,now,days).length};
 }
-// One entry per league. `state` is live, finished, or stopped for a match that kicked
-// off and never completed (suspended, abandoned, delayed in play). `unverified` marks a
-// match carried from an earlier run because this run's ESPN data did not include it.
-export function buildEntry({leagueId,leagueName,chosen,fromRun,previous,stale=false,backfillAt=null}){
- const base={league_id:leagueId,league_name:leagueName,stale};
- const backfill_at=backfillAt??previous?.backfill_at??null;
- if(!chosen)return {...base,found:false,state:null,match:null,unverified:false,backfill_at,
-  note:stale?'No started match available: this run could not refresh the league from ESPN'
-   :`No match has started in the last ${BACKFILL_DAYS} days`};
- const state=chosen.state==='in'?'live':chosen.finished?'finished':'stopped';
- // A carried match is only uncertain when its status could still change. A finished
- // result is final, and a league that has not played for a few days is normal, so a
- // finished match outside the refresh window is not flagged.
- const unverified=!fromRun&&chosen.finished!==true;
- // The per-match detail file is kept only for matches still in the feed, so a finished
- // match has none: null it here rather than point at a file that 404s. match.link still
- // opens the full ESPN match page. Copied, never mutated: the feed shares these objects.
- return {...base,found:true,state,match:{...chosen,detail_file:null},unverified,backfill_at};
+// One entry per league: the list is explicit (matches plus count), and the league says
+// whether any of them is live. `unverified` marks a carried match whose status could
+// still change; a finished result is final and is never flagged.
+export function buildEntry({leagueId,leagueName,matches,observedIds,previous,stale=false,historyAt=null}){
+ const seen=observedIds??new Set();
+ const items=(matches??[]).filter(hasStarted).map(m=>({state:stateOf(m),
+  unverified:!seen.has(String(m.id))&&m.finished!==true,match:{...m,detail_file:null}}));
+ const history_checked_at=historyAt??previous?.history_checked_at??null;
+ const live_count=items.filter(i=>i.state==='live').length;
+ const base={league_id:leagueId,league_name:leagueName,stale,found:items.length>0,count:items.length,
+  requested:PER_LEAGUE,shortfall:Math.max(0,PER_LEAGUE-items.length),live:live_count>0,live_count,
+  state:items.length?items[0].state:null,matches:items,history_checked_at};
+ if(!items.length)return {...base,note:stale?'No started match available: this run could not refresh the league from ESPN'
+  :`No match has started in the last ${HISTORY_DAYS} days`};
+ return {...base,note:items.length<PER_LEAGUE?`Only ${items.length} started match${items.length===1?'':'es'} available`:null};
 }
-// No per-run timestamp: the file only changes when a match does, and freshness comes
-// from api/health.json (last_attempt), the same source the main feed uses.
 export function lastStartedJSON(entries){
- const count=s=>entries.filter(e=>e.state===s).length;
+ const all=entries.flatMap(e=>e.matches);
+ const count=s=>all.filter(i=>i.state===s).length;
  return {source:'ESPN',stale:entries.some(e=>e.stale),total_leagues:entries.length,
-  live_count:count('live'),finished_count:count('finished'),stopped_count:count('stopped'),
-  empty_count:entries.filter(e=>!e.found).length,
+  total_matches:all.length,live_count:count('live'),finished_count:count('finished'),
+  stopped_count:count('stopped'),live_leagues:entries.filter(e=>e.live).length,
+  empty_leagues:entries.filter(e=>!e.found).length,
   leagues:entries.slice().sort((a,b)=>LEAGUE_IDS.indexOf(a.league_id)-LEAGUE_IDS.indexOf(b.league_id))};
 }
