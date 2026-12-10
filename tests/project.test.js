@@ -310,3 +310,12 @@ test('a first run that cannot reach ESPN says so instead of claiming no match ha
  const e=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues[0];
  assert.equal(e.found,false);assert.equal(e.stale,true);assert.match(e.note,/could not refresh/);
 });
+
+test('a finished match outside the refresh window is not flagged unverified',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'football-unv-'));
+ const old=normalizeAny({...fixture('701','post','1',true),date:'2026-11-20T20:00:00Z'},league);
+ await update({root,now:new Date('2026-12-09T21:00:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:id==='eng.1'?[old]:[]})});
+ await update({root,now:new Date('2026-12-09T21:05:00Z'),fetcher:async id=>({league:{slug:id,name:id},matches:[]})});
+ const e=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8')).leagues.find(x=>x.league_id==='eng.1');
+ assert.equal(e.found,true);assert.equal(e.state,'finished');assert.equal(e.unverified,false,'a final result needs no re-verification');
+});

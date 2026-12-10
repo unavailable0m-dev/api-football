@@ -65,10 +65,14 @@ export function buildEntry({leagueId,leagueName,chosen,fromRun,previous,stale=fa
   note:stale?'No started match available: this run could not refresh the league from ESPN'
    :`No match has started in the last ${BACKFILL_DAYS} days`};
  const state=chosen.state==='in'?'live':chosen.finished?'finished':'stopped';
+ // A carried match is only uncertain when its status could still change. A finished
+ // result is final, and a league that has not played for a few days is normal, so a
+ // finished match outside the refresh window is not flagged.
+ const unverified=!fromRun&&chosen.finished!==true;
  // The per-match detail file is kept only for matches still in the feed, so a finished
  // match has none: null it here rather than point at a file that 404s. match.link still
  // opens the full ESPN match page. Copied, never mutated: the feed shares these objects.
- return {...base,found:true,state,match:{...chosen,detail_file:null},unverified:!fromRun,backfill_at};
+ return {...base,found:true,state,match:{...chosen,detail_file:null},unverified,backfill_at};
 }
 // No per-run timestamp: the file only changes when a match does, and freshness comes
 // from api/health.json (last_attempt), the same source the main feed uses.
