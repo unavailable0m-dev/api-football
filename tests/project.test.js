@@ -268,15 +268,15 @@ test('last-started snapshot: up to ten started matches per league, never a pre f
  const snap=JSON.parse(await readFile(join(root,'api/last-started.json'),'utf8'));
  const eng=snap.leagues.find(e=>e.league_id==='eng.1'),esp=snap.leagues.find(e=>e.league_id==='esp.1'),ita=snap.leagues.find(e=>e.league_id==='ita.1');
  assert.equal(eng.count,3);assert.equal(eng.matches.length,3);assert.equal(eng.live,true);assert.equal(eng.live_count,1);
- assert.deepEqual(eng.matches.map(i=>i.match.id),['201','202','203'],'live first, then newest kickoff');
+ assert.deepEqual(eng.matches.map(i=>i.id),['201','202','203'],'live first, then newest kickoff');
  assert.deepEqual(eng.matches.map(i=>i.state),['live','finished','finished']);
- assert.equal(eng.matches[0].match.detail_file,null);
+ assert.equal(eng.matches[0].detail_file,null);assert.equal(eng.matches[0].date,'2026-12-09T20:00Z','match fields sit on the item');assert.ok(eng.matches[0].home_team,'home_team sits on the item');assert.equal(eng.matches[0].match,undefined,'no nested match object');
  assert.equal(esp.count,1);assert.equal(esp.shortfall,9);assert.equal(esp.live,false);assert.match(esp.note,/Only 1 started match/);
  assert.equal(ita.found,false);assert.equal(ita.count,0);assert.equal(ita.live,false);
- for(const e of snap.leagues)for(const i of e.matches)assert.notEqual(i.match.state,'pre',`${e.league_id} returned a not-started match`);
+ for(const e of snap.leagues)for(const i of e.matches)assert.notEqual(i.status,'pre',`${e.league_id} returned a not-started match`);
  assert.equal(snap.total_matches,4);assert.equal(snap.live_leagues,1);
  const one=JSON.parse(await readFile(join(root,'api/last-started/eng.1.json'),'utf8'));
- assert.deepEqual(one.matches.map(i=>i.match.id),eng.matches.map(i=>i.match.id),'per-league file agrees with the aggregate');
+ assert.deepEqual(one.matches.map(i=>i.id),eng.matches.map(i=>i.id),'per-league file agrees with the aggregate');
  assert.equal(one.count,3);
 });
 test('a carried live match is flagged unverified; a carried finished one is not',()=>{
@@ -296,7 +296,7 @@ test('a first run that cannot reach ESPN says so instead of claiming no match ha
 });
 test('last-started routes serve the stored snapshot, 404 an unsupported league, 503 without one',async()=>{
  const time=Date.now();
- const item=id=>({state:'finished',unverified:false,match:{id:String(id)}});
+ const item=id=>({id:String(id),date:'2026-12-06T16:30Z',home_team:{name:'H'},state:'finished',unverified:false});
  const snap={source:'ESPN',stale:false,total_leagues:12,total_matches:24,live_count:1,finished_count:23,stopped_count:0,live_leagues:1,empty_leagues:1,
   leagues:LEAGUE_IDS.map((id,i)=>({league_id:id,league_name:id,found:i!==0,count:i!==0?2:0,live:i===1,stale:false,matches:i!==0?[item(i),item(i+100)]:[]}))};
  const health={last_attempt:new Date(time).toISOString(),leagues:Object.fromEntries(LEAGUE_IDS.map(id=>[id,{status:'ok',last_success:new Date(time).toISOString()}]))};

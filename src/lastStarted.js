@@ -78,8 +78,11 @@ export async function historyStarted(id,{now=new Date(),have=[],want=PER_LEAGUE,
 // still change; a finished result is final and is never flagged.
 export function buildEntry({leagueId,leagueName,matches,observedIds,previous,stale=false,historyAt=null}){
  const seen=observedIds??new Set();
- const items=(matches??[]).filter(hasStarted).map(m=>({state:stateOf(m),
-  unverified:!seen.has(String(m.id))&&m.finished!==true,match:{...m,detail_file:null}}));
+ // Flattened: every match field sits on the item itself, so a widget reads
+ // matches[0].date and matches[0].home_team directly. `state` here is the label
+ // live/finished/stopped; ESPN's own pre/in/post stays in `status` and in `espn`.
+ const items=(matches??[]).filter(hasStarted).map(m=>({...m,detail_file:null,state:stateOf(m),
+  unverified:!seen.has(String(m.id))&&m.finished!==true}));
  const history_checked_at=historyAt??previous?.history_checked_at??null;
  const live_count=items.filter(i=>i.state==='live').length;
  const base={league_id:leagueId,league_name:leagueName,stale,found:items.length>0,count:items.length,
